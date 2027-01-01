@@ -1,0 +1,40 @@
+Header and footer: removes the links "Register for free..." and "Register".
+
+diff --git a/views/partials/footer.handlebars b/views/partials/footer.handlebars
+index de44426..6bfe4d8 100644
+--- a/views/partials/footer.handlebars
++++ b/views/partials/footer.handlebars
+@@ -39,12 +39,6 @@
+                 &nbsp;<span style="color: #f80;"><B> AUTO </B></span>&nbsp;
+                 {{/ifValue}}
+ 
+-                <!-- add a link to register -->
+-                {{#if config.registration.updated }}
+-                  <!-- Reg ok -->
+-                {{else}}
+-                  <A class="footerRegister" HREF="/register"><i class="fas fa-crown"></i>&nbsp; Register</A>
+-                {{/if}}
+ 
+ 
+               </span>
+diff --git a/views/partials/header.handlebars b/views/partials/header.handlebars
+index 840186d..569bb8f 100644
+--- a/views/partials/header.handlebars
++++ b/views/partials/header.handlebars
+@@ -49,16 +49,6 @@
+                 <A HREF="https://spxcloud.app" target="_new"><i class="fas fa-cloud"></i>&nbsp; Run SPX in the Cloud</A><br>
+                 <A id="newVersionMenuItem" class="newVersionBubble" HREF="https://spxgc.tawk.help/article/latest-changes" target="_new"><i class="fas fa-bullhorn"></i>&nbsp; New version available!</A>
+ 
+-                <!-- add a link to register -->
+-                {{#if config.registration.updated }}
+-                  <!-- Reg ok -->
+-                {{else}}
+-                  <A style="display: block;" class="newVersionBubble" HREF="/register"><i class="fas fa-crown"></i>&nbsp; Register for free...</A>
+-                  {{!-- <div class="registrationDiv">
+-                    <A HREF="/register/"><i class="fas fa-crown"></i>&nbsp; Register for free...</A><BR>
+-                  </div> --}}
+-                  
+-                {{/if}}
+               </div>
+             </div>
+ 

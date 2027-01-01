@@ -1,0 +1,2 @@
+# Scripts and patches always with LF line endings (important when working on Windows)
+* text=auto eol=lf

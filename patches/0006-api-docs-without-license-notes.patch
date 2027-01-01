@@ -1,0 +1,17 @@
+API overview /api/v1/: passes the documentation through fixApiDocs() from
+routes/spx-gc-extras.js (overlay/): no notes on commercial versions, a lock only
+at the disabled executeScript.
+
+diff --git a/routes/routes-api-v1.js b/routes/routes-api-v1.js
+index abc7200..5d2a685 100644
+--- a/routes/routes-api-v1.js
++++ b/routes/routes-api-v1.js
+@@ -286,6 +286,8 @@ router.get('/', function (req, res) {
+ 
+ 		]
+ 	}
++	// spx-gc: remove license notes, mark the endpoints as available
++	functionsDoc = require('./spx-gc-extras.js').fixApiDocs(functionsDoc);
+ 	res.render('view-api-v1', {
+ 		layout: false,
+ 		functionList: functionsDoc,

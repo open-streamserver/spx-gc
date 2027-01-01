@@ -1,0 +1,262 @@
+#!/usr/bin/env bash
+# Prepares /data for SPX-GC and then starts the given command
+# (default: node server.js).
+#
+# Steps:
+#   1. read *_FILE variables (Podman or Docker secrets)
+#   2. check /data, create folders, fill ASSETS and DATAROOT on the first start
+#   3. create config.json (if missing) and apply the environment variables
+#   4. delete old log files
+#
+# All variables are described in docs/en/administrator.md.
+set -euo pipefail
+
+readonly DATA_DIR=/data
+readonly APP_DIR=/opt/spx
+readonly DEFAULTS_DIR=/opt/spx-defaults
+readonly CONFIG_FILE="${DATA_DIR}/config.json"
+
+log() { printf '[spx-entrypoint] %s\n' "$*"; }
+warn() { printf '[spx-entrypoint] WARNING: %s\n' "$*" >&2; }
+die() { printf '[spx-entrypoint] ERROR: %s\n' "$*" >&2; exit 1; }
+
+# file_env NAME: reads NAME from the file given in NAME_FILE (e.g. a Podman secret in /run/secrets).
+file_env() {
+  local var="$1" file_var="${1}_FILE"
+  if [[ -n "${!var+x}" && -n "${!file_var+x}" ]]; then
+    die "${var} and ${file_var} are both set, use only one of them."
+  fi
+  if [[ -n "${!file_var+x}" ]]; then
+    [[ -r "${!file_var}" ]] || die "${file_var}=${!file_var} is not readable."
+    export "${var}=$(<"${!file_var}")"
+    unset "${file_var}"
+  fi
+}
+
+# to_bool VALUE: true/false (any case), also 1/0 and yes/no
+to_bool() {
+  case "${1,,}" in
+    true | 1 | yes) echo true ;;
+    false | 0 | no) echo false ;;
+    *) return 1 ;;
+  esac
+}
+
+# spx_hash PLAINTEXT: same as spx.hash() in utils/spx_server_functions.js,
+# this is how SPX stores the password in config.json.
+spx_hash() {
+  SPX_HASH_INPUT="$1" node -e '
+    const c = require("crypto");
+    const key = c.scryptSync("Password used to generate key", "salt", 24);
+    const ci = c.createCipheriv("aes-192-cbc", key, Buffer.alloc(16, 0));
+    process.stdout.write(ci.update(process.env.SPX_HASH_INPUT, "utf8", "hex") + ci.final("hex"));
+  '
+}
+
+dir_is_empty() { [[ -z "$(ls -A "$1" 2>/dev/null)" ]]; }
+
+# --------------------------------------------------------------------------- 1. secrets
+file_env SPX_PASSWORD
+file_env SPX_APIKEY
+
+# --------------------------------------------------------------------------- 2. /data
+[[ -d "${DATA_DIR}" ]] || die "${DATA_DIR} does not exist, mount a volume at ${DATA_DIR}."
+[[ -w "${DATA_DIR}" ]] || die "${DATA_DIR} is not writable for UID $(id -u) / GID $(id -g) (check the owner of the volume)."
+
+SPX_SEED="${SPX_SEED:-initial}"
+case "${SPX_SEED}" in
+  initial | always | never) ;;
+  *) die "SPX_SEED=${SPX_SEED} is invalid (allowed: initial, always, never)." ;;
+esac
+
+mkdir -p "${DATA_DIR}/ASSETS" "${DATA_DIR}/DATAROOT" "${DATA_DIR}/LOG"
+
+case "${SPX_SEED}" in
+  initial)
+    if dir_is_empty "${DATA_DIR}/ASSETS"; then
+      log "ASSETS is empty, copying the included templates, plugins and sample graphics."
+      cp -R "${DEFAULTS_DIR}/ASSETS/." "${DATA_DIR}/ASSETS/"
+    fi
+    ;;
+  always)
+    log "SPX_SEED=always: adding missing files to ASSETS (existing files stay unchanged)."
+    cp -R -n "${DEFAULTS_DIR}/ASSETS/." "${DATA_DIR}/ASSETS/"
+    ;;
+esac
+
+if [[ "${SPX_SEED}" != never ]] && dir_is_empty "${DATA_DIR}/DATAROOT"; then
+  log "DATAROOT is empty, creating the sample project."
+  cp -R "${DEFAULTS_DIR}/DATAROOT/." "${DATA_DIR}/DATAROOT/"
+fi
+
+# --------------------------------------------------------------------------- 3. config.json
+SPX_PORT="${SPX_PORT:-5656}"
+[[ "${SPX_PORT}" =~ ^[0-9]+$ ]] && ((SPX_PORT >= 1 && SPX_PORT <= 65535)) \
+  || die "SPX_PORT=${SPX_PORT} is not a valid port."
+
+# Subpath (e.g. /spx), evaluated by utils/spx-base-path.js in the server.
+if [[ -n "${SPX_BASE_PATH:-}" && "${SPX_BASE_PATH}" != "/" ]]; then
+  SPX_BASE_PATH="/${SPX_BASE_PATH#/}"
+  SPX_BASE_PATH="${SPX_BASE_PATH%/}"
+  [[ "${SPX_BASE_PATH}" =~ ^(/[A-Za-z0-9._~-]+)+$ ]] \
+    || die "SPX_BASE_PATH=${SPX_BASE_PATH} is invalid (example: /spx; allowed are letters, digits and . _ ~ -)."
+  export SPX_BASE_PATH
+else
+  unset SPX_BASE_PATH
+fi
+
+if [[ ! -e "${CONFIG_FILE}" ]]; then
+  log "No config.json found, creating the default configuration."
+  # Same as the defaults of SPX (utils/spx_getconf.js), adapted to the container:
+  # German user interface, no SPX login (access protection is done by the reverse
+  # proxy), "open folder" disabled (useless in a container).
+  jq -n \
+    --arg hostname "SPX-$(hostname | tr '[:lower:]' '[:upper:]')" \
+    '{
+      general: {
+        username: "",
+        password: "",
+        hostname: $hostname,
+        greeting: "",
+        langfile: "german.json",
+        loglevel: "info",
+        launchBrowser: false,
+        apikey: "",
+        logfolder: "/data/LOG/",
+        dataroot: "/data/DATAROOT/",
+        templatesource: "spx-ip-address",
+        port: 5656,
+        disableConfigUI: false,
+        disableLocalRenderer: false,
+        disableOpenFolderCommand: true,
+        disableSeveralControllersWarning: false,
+        hideRendererCursor: false,
+        resolution: "HD",
+        preview: "selected",
+        renderer: "normal",
+        autoplayLocalRenderer: true,
+        recents: []
+      },
+      casparcg: { servers: [] },
+      osc: { enable: false, port: 57121 },
+      globalExtras: { customscript: "/ExtraFunctions/demoFunctions.js", CustomControls: [] }
+    }' >"${CONFIG_FILE}"
+fi
+
+jq -e 'type == "object" and (.general | type == "object")' "${CONFIG_FILE}" >/dev/null 2>&1 \
+  || die "${CONFIG_FILE} is not a valid SPX configuration (object with \"general\"). Repair or delete the file, a new one is then created."
+
+# All changes go into a patch object that is applied with a jq deep merge at the end.
+patch='{}'
+set_general_string() { patch="$(jq -c --arg k "$1" --arg v "$2" '.general[$k] = $v' <<<"${patch}")"; }
+set_general_json() { patch="$(jq -c --arg k "$1" --argjson v "$2" '.general[$k] = $v' <<<"${patch}")"; }
+
+# Optional overrides: only if the variable is set. Changes to these values in the SPX
+# user interface are overwritten again at the next start.
+if [[ -n "${SPX_HOSTNAME+x}" ]]; then
+  set_general_string hostname "${SPX_HOSTNAME}"
+fi
+
+if [[ -n "${SPX_LANGUAGE+x}" ]]; then
+  langfile="${SPX_LANGUAGE%.json}.json"
+  if [[ ! -f "${APP_DIR}/locales/${langfile}" ]]; then
+    available="$(cd "${APP_DIR}/locales" && ls -1 -- *.json | sed 's/\.json$//' | paste -sd ' ')"
+    die "SPX_LANGUAGE=${SPX_LANGUAGE} does not exist. Available: ${available}"
+  fi
+  set_general_string langfile "${langfile}"
+fi
+
+if [[ -n "${SPX_LOGLEVEL+x}" ]]; then
+  case "${SPX_LOGLEVEL}" in
+    error | warn | info | verbose | debug) set_general_string loglevel "${SPX_LOGLEVEL}" ;;
+    *) die "SPX_LOGLEVEL=${SPX_LOGLEVEL} is invalid (allowed: error, warn, info, verbose, debug)." ;;
+  esac
+fi
+
+if [[ -n "${SPX_RESOLUTION+x}" ]]; then
+  case "${SPX_RESOLUTION^^}" in
+    HD | 4K | AUTO) set_general_string resolution "${SPX_RESOLUTION^^}" ;;
+    *) die "SPX_RESOLUTION=${SPX_RESOLUTION} is invalid (allowed: HD, 4K, AUTO)." ;;
+  esac
+fi
+
+if [[ -n "${SPX_TEMPLATE_SOURCE+x}" ]]; then
+  set_general_string templatesource "${SPX_TEMPLATE_SOURCE}"
+fi
+
+if [[ -n "${SPX_DISABLE_CONFIG_UI+x}" ]]; then
+  value="$(to_bool "${SPX_DISABLE_CONFIG_UI}")" \
+    || die "SPX_DISABLE_CONFIG_UI=${SPX_DISABLE_CONFIG_UI} is invalid (allowed: true, false)."
+  set_general_json disableConfigUI "${value}"
+fi
+
+if [[ -n "${SPX_APIKEY+x}" ]]; then
+  set_general_string apikey "${SPX_APIKEY}"
+fi
+
+if [[ -n "${SPX_USERNAME+x}" ]]; then
+  set_general_string username "${SPX_USERNAME}"
+  if [[ -z "${SPX_USERNAME}" ]]; then
+    # Login explicitly disabled.
+    set_general_string password ""
+  elif [[ -z "${SPX_PASSWORD:-}" ]]; then
+    die "SPX_USERNAME is set, but SPX_PASSWORD / SPX_PASSWORD_FILE is missing or empty."
+  fi
+fi
+
+if [[ -n "${SPX_PASSWORD:-}" ]]; then
+  set_general_string password "$(spx_hash "${SPX_PASSWORD}")"
+fi
+
+# Free JSON for everything without a variable of its own (e.g. CasparCG servers, OSC).
+extra='{}'
+if [[ -n "${SPX_CONFIG_JSON:-}" ]]; then
+  extra="$(jq -ce 'if type == "object" then . else error("not an object") end' <<<"${SPX_CONFIG_JSON}" 2>/dev/null)" \
+    || die "SPX_CONFIG_JSON is not a valid JSON object."
+fi
+
+# Fixed values of the container (enforced at every start).
+fixed="$(jq -cn --argjson port "${SPX_PORT}" '{
+  general: {
+    port: $port,
+    dataroot: "/data/DATAROOT/",
+    logfolder: "/data/LOG/",
+    launchBrowser: false,
+    disableOpenFolderCommand: true
+  }
+}')"
+
+new_config="$(jq --argjson extra "${extra}" --argjson patch "${patch}" --argjson fixed "${fixed}" \
+  '. * $extra * $patch * $fixed' "${CONFIG_FILE}")"
+
+if [[ "${new_config}" != "$(jq . "${CONFIG_FILE}")" ]]; then
+  tmp="$(mktemp "${DATA_DIR}/.config.json.XXXXXX")"
+  printf '%s\n' "${new_config}" >"${tmp}"
+  chmod 0640 "${tmp}"
+  mv -f "${tmp}" "${CONFIG_FILE}"
+  log "config.json updated."
+fi
+
+if [[ "$(jq -r '.general.username // ""' "${CONFIG_FILE}")" == "" ]]; then
+  log "SPX login is OFF: access protection has to happen in front of the container (reverse proxy)."
+elif [[ "$(jq -r '.general.apikey // ""' "${CONFIG_FILE}")" == "" ]]; then
+  warn "SPX login is on, but no API key is set: SPX then rejects all calls to the HTTP API (set SPX_APIKEY)."
+fi
+
+# --------------------------------------------------------------------------- 4. logs
+SPX_LOG_RETENTION_DAYS="${SPX_LOG_RETENTION_DAYS:-14}"
+[[ "${SPX_LOG_RETENTION_DAYS}" =~ ^[0-9]+$ ]] \
+  || die "SPX_LOG_RETENTION_DAYS=${SPX_LOG_RETENTION_DAYS} is not a whole number."
+if ((SPX_LOG_RETENTION_DAYS > 0)); then
+  find "${DATA_DIR}/LOG" -type f -mtime "+${SPX_LOG_RETENTION_DAYS}" -delete
+fi
+
+# --------------------------------------------------------------------------- start
+unset SPX_PASSWORD SPX_APIKEY
+cd "${APP_DIR}"
+if [[ -n "${SPX_BASE_PATH:-}" ]]; then
+  log "Starting SPX-GC on port ${SPX_PORT}, reachable below / and ${SPX_BASE_PATH}/."
+else
+  log "Starting SPX-GC on port ${SPX_PORT}."
+fi
+exec "$@"

@@ -1,0 +1,20 @@
+Includes routes/spx-gc-extras.js (from overlay/) before the original routers:
+restored control API endpoints below /api/v1/ and the redirect of /register.
+
+diff --git a/server.js b/server.js
+index 22ddcf2..f769621 100644
+--- a/server.js
++++ b/server.js
+@@ -816,6 +816,12 @@ app.use(session({
+ global.user = "";
+ 
+ // Router files
++// spx-gc: restored API endpoints and disabled registration, included before the
++// original routers so that they take precedence.
++const ROUTEspxGcExtras = require('./routes/spx-gc-extras.js');
++app.use('/api/v1/', ROUTEspxGcExtras.apiV1Router);
++app.use('/', ROUTEspxGcExtras.registrationRouter);
++
+ const ROUTEfiles = require('./routes/routes-api.js');
+ app.use('/api/', ROUTEfiles);
+ 

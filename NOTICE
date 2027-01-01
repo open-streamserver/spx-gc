@@ -1,0 +1,57 @@
+spx-gc
+https://github.com/open-streamserver/spx-gc
+
+The files of this repository (Dockerfile, scripts, patches, additional code in
+overlay/, workflows, documentation) are licensed under the MIT License, see
+LICENSE.
+
+The container image built from them is a collection of independent programs.
+Each program keeps its own license, among them MIT, ISC, BSD, Apache-2.0,
+GPL-2.0 and GPL-3.0. The MIT License of this repository does not apply to them.
+
+SPX Graphics Controller (SPX-GC)
+  Copyright (c) 2020- Tuomo Kulomaa, MIT License
+  https://github.com/TuomoKu/SPX-GC
+  The license text is in licenses/SPX-GC.txt and, in the image, in
+  /opt/spx/LICENSE.txt and /usr/share/doc/spx-gc/licenses/SPX-GC.txt.
+  overlay/routes/spx-gc-extras.js contains code taken from SPX-GC v.1.3.0
+  under this license.
+
+License texts in the image
+  SPX-GC                  /opt/spx/LICENSE.txt
+  Node.js                 /usr/share/doc/spx-gc/licenses/Node.js.txt
+  npm packages            /opt/spx/node_modules/<package>/
+  npm                     /usr/local/lib/node_modules/npm/
+  Alpine packages         the license of each package is named in the apk
+                          database (/lib/apk/db/installed, lines "L:")
+
+Source code
+  /usr/share/doc/spx-gc/sources.tsv lists every component of the image with its
+  exact version and the address of the corresponding source code. If a source
+  is not available there, open an issue:
+  https://github.com/open-streamserver/spx-gc/issues
+
+Changes to third-party programs
+  SPX-GC is changed as follows. Every change is a patch in patches/ or a new
+  file in overlay/; both are also included in the image in
+  /usr/share/doc/spx-gc/changes/.
+  - Endpoints of the control API that were removed in v.1.4.1 are restored
+    from v.1.3.0. /api/v1/executeScript stays disabled.
+  - All code that sends data to the manufacturer on its own (update and
+    promotion queries, usage statistics, registration form) is removed.
+  - Promotion and registration links are removed from the user interface.
+  - Notes on commercial SPX versions are removed from the API overview page.
+  - Settings without a field in the user interface are kept when saving.
+  - SPX can also be operated below a subpath (SPX_BASE_PATH).
+  - The optional npm package serialport is not installed.
+
+Trademarks
+  SPX and SPX Graphics are names of their respective owner. Node.js is a
+  trademark of the OpenJS Foundation. Alpine Linux is a name of the Alpine
+  Linux Development Team. All other trademarks belong to their respective
+  owners.
+
+  This is an independent community project. It is not affiliated with,
+  endorsed by or sponsored by SPX Graphics, the OpenJS Foundation
+  or the Alpine Linux project. The commercial SPX editions and their features
+  are not part of this image.

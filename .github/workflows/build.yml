@@ -1,0 +1,236 @@
+name: Build images
+
+# Mirrors SPX-GC from GitHub into this repository and builds two channels of the
+# image with the same steps and labels:
+#   release  newest version tag of SPX-GC     -> tags <version>, <minor>, latest
+#   dev      current commit of the upstream
+#            default branch                   -> tags dev, dev-<commit>
+# A channel is only rebuilt when something has changed (upstream state, base
+# image or the recipe in this repository). The channels are independent of each
+# other: if one fails, the other is still published.
+
+on:
+  schedule:
+    - cron: '41 4 * * *'
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Build even if nothing has changed
+        type: choice
+        options: [none, release, dev, both]
+        default: none
+      upstream_tag:
+        description: 'release only: build this SPX-GC tag instead of the newest one, e.g. v.1.4.1 (empty = newest)'
+        default: ''
+  push:
+    branches: [main]
+    paths:
+      - .dockerignore
+      - .github/workflows/build.yml
+      - Dockerfile
+      - LICENSE
+      - NOTICE
+      - licenses/**
+      - overlay/**
+      - patches/**
+      - rootfs/**
+      - scripts/**
+  pull_request:
+    paths:
+      - .dockerignore
+      - .github/workflows/build.yml
+      - Dockerfile
+      - LICENSE
+      - NOTICE
+      - licenses/**
+      - overlay/**
+      - patches/**
+      - rootfs/**
+      - scripts/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  UPSTREAM_REPO: https://github.com/TuomoKu/SPX-GC.git
+  NODE_IMAGE: docker.io/library/node:lts-alpine
+  IMAGE: ghcr.io/${{ github.repository }}
+  CANDIDATE: candidate:latest
+
+jobs:
+  # Keeps a copy of every SPX-GC version this repository builds from:
+  # tags upstream/<tag> and branch upstream/<branch>.
+  mirror:
+    name: Mirror SPX-GC
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write       # push the upstream/* tags and branch
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Mirror tags and default branch
+        env:
+          TARGET_REPO: ${{ github.server_url }}/${{ github.repository }}.git
+          PUSH_USER: x-access-token
+          PUSH_TOKEN: ${{ github.token }}
+        run: bash scripts/mirror-upstream.sh
+
+  build:
+    name: ${{ matrix.channel }}
+    needs: mirror
+    # Pull requests skip the mirror job and take the source code directly from SPX-GC.
+    if: ${{ !cancelled() && (needs.mirror.result == 'success' || needs.mirror.result == 'skipped') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [release, dev]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write       # push the image
+      id-token: write       # sign the attestation
+      attestations: write   # store the attestation
+    env:
+      CHANNEL: ${{ matrix.channel }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check scripts
+        run: |
+          grep -rlE '^#!(/usr/bin/env |/bin/)(ba)?sh' rootfs scripts \
+            | xargs shellcheck --severity=warning
+          for f in overlay/routes/*.js overlay/utils/*.js; do
+            node --check "$f"
+          done
+
+      - name: Log in to the registry
+        if: github.event_name != 'pull_request'
+        env:
+          TOKEN: ${{ github.token }}
+        run: docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
+
+      - name: Get SPX-GC version and base image
+        id: source
+        env:
+          REQUESTED_TAG: ${{ matrix.channel == 'release' && inputs.upstream_tag || '' }}
+        run: |
+          bash scripts/resolve-source.sh
+          DIGEST=$(skopeo inspect "docker://$NODE_IMAGE" | jq -er .Digest)
+          echo "base_digest=$DIGEST" | tee -a "$GITHUB_OUTPUT"
+
+      # Everything that triggers a new build is stored as a label in the image.
+      - name: Compare with the published image
+        id: compare
+        env:
+          BASE_DIGEST: ${{ steps.source.outputs.base_digest }}
+          SPX_REF: ${{ steps.source.outputs.ref }}
+          SPX_COMMIT: ${{ steps.source.outputs.commit }}
+          COMPARE_TAG: ${{ steps.source.outputs.compare_tag }}
+          REBUILD: ${{ inputs.rebuild || 'none' }}
+        run: |
+          RECIPE=$(find .dockerignore Dockerfile LICENSE NOTICE licenses overlay patches rootfs \
+            scripts/fetch-source.sh scripts/write-sources.sh \
+            -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
+          jq -n --arg recipe "$RECIPE" '
+            "io.github.open-streamserver." as $p | {
+              "org.opencontainers.image.base.digest": env.BASE_DIGEST,
+              ($p + "channel"): env.CHANNEL,
+              ($p + "spx-gc.ref"): env.SPX_REF,
+              ($p + "spx-gc.commit"): env.SPX_COMMIT,
+              ($p + "recipe.sha256"): $recipe
+            }' > "$RUNNER_TEMP/labels.json"
+
+          CURRENT="$RUNNER_TEMP/current.json"
+          skopeo inspect --config "docker://$IMAGE:$COMPARE_TAG" > "$CURRENT" || echo '{}' > "$CURRENT"
+
+          DIFF=$(jq -r --slurpfile current "$CURRENT" '
+            ($current[0].config.Labels // {}) as $old
+            | to_entries[] | select($old[.key] != .value)
+            | "\(.key): \($old[.key] // "-") -> \(.value)"' "$RUNNER_TEMP/labels.json")
+
+          if [ -n "$DIFF" ] || [ "$REBUILD" = both ] || [ "$REBUILD" = "$CHANNEL" ]; then
+            echo "${DIFF:-Rebuild requested.}"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "The published image ($IMAGE:$COMPARE_TAG) is up to date."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Pull requests take the source code directly from SPX-GC, everything else
+      # from the mirrored state in this repository.
+      - name: Get and patch the source code
+        if: steps.compare.outputs.changed == 'true' || github.event_name == 'pull_request'
+        env:
+          KIND: ${{ steps.source.outputs.kind }}
+          SPX_REF: ${{ steps.source.outputs.ref }}
+          EXPECTED_COMMIT: ${{ steps.source.outputs.commit }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          REMOTE=origin
+          [ "$EVENT" != pull_request ] || REMOTE=$UPSTREAM_REPO
+          bash scripts/fetch-source.sh "$KIND" "$SPX_REF" "$REMOTE"
+          cat source.env
+
+      # The tests run against the finished image before anything is pushed.
+      - name: Build and test
+        if: steps.compare.outputs.changed == 'true' || github.event_name == 'pull_request'
+        env:
+          BASE_DIGEST: ${{ steps.source.outputs.base_digest }}
+          VERSION: ${{ steps.source.outputs.version }}
+        run: |
+          mapfile -t LABELS < <(jq -r 'to_entries[] | "--label", "\(.key)=\(.value)"' "$RUNNER_TEMP/labels.json")
+          docker buildx build --load --provenance=false \
+            --build-arg NODE_IMAGE="$NODE_IMAGE@$BASE_DIGEST" \
+            "${LABELS[@]}" \
+            --label "org.opencontainers.image.base.name=$NODE_IMAGE" \
+            --label "org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            -t "$CANDIDATE" \
+            .
+          docker image ls "$CANDIDATE"
+          bash scripts/test-image.sh "$CANDIDATE"
+
+      - name: Push
+        id: push
+        if: steps.compare.outputs.changed == 'true' && github.event_name != 'pull_request'
+        env:
+          TAGS: ${{ steps.source.outputs.tags }}
+          COMPARE_TAG: ${{ steps.source.outputs.compare_tag }}
+        run: |
+          read -ra TAG_LIST <<<"$TAGS"
+          for TAG in "${TAG_LIST[@]}"; do
+            docker tag "$CANDIDATE" "$IMAGE:$TAG"
+            for ATTEMPT in 1 2 3; do
+              docker push "$IMAGE:$TAG" && break
+              [ "$ATTEMPT" != 3 ] || { echo "::error::Push failed"; exit 1; }
+              sleep 30
+            done
+          done
+          DIGEST=$(skopeo inspect "docker://$IMAGE:$COMPARE_TAG" | jq -er .Digest)
+          echo "digest=$DIGEST" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Attest build provenance
+        if: steps.push.outputs.digest != ''
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false

@@ -1,0 +1,16 @@
+Settings page: SPX saves only the fields of the form. API key and template
+source would otherwise be missing until the next restart (API without a key).
+
+diff --git a/views/view-appconfig.handlebars b/views/view-appconfig.handlebars
+--- a/views/view-appconfig.handlebars
++++ b/views/view-appconfig.handlebars
+@@ -101,6 +101,9 @@
+           <input type="hidden" name="general[hostname]" value="{{config.general.hostname}}">
+           <input type="hidden" name="general[greeting]" value="{{config.general.greeting}}">
+           <input type="hidden" name="general[showusercommapass]" value="{{config.general.showusercommapass}}">
++          <!-- spx-gc: keep values without a form field of their own when saving -->
++          <input type="hidden" name="general[apikey]" value="{{config.general.apikey}}">
++          <input type="hidden" name="general[templatesource]" value="{{config.general.templatesource}}">
+ 
+           <table class="wide" border=0>
+             <TR>

@@ -1,0 +1,27 @@
+Operation below a subpath: includes utils/spx-base-path.js (from overlay/) as the
+first middleware and attaches it to the HTTP server before socket.io. Without
+SPX_BASE_PATH it has no effect.
+
+diff --git a/server.js b/server.js
+index f769621..e616182 100644
+--- a/server.js
++++ b/server.js
+@@ -72,6 +72,10 @@ if (!configfileref) {
+ const spx = require('./utils/spx_server_functions.js');
+ const logger = require('./utils/logger.js');
+ 
++// spx-gc: operation below a subpath (SPX_BASE_PATH), before all other middlewares
++const spxBasePath = require('./utils/spx-base-path.js');
++app.use(spxBasePath.middleware);
++
+ // STATICS
+ app.use(express.static(path.join(__dirname,('static'))))
+ app.use(express.static(path.resolve(spx.getStartUpFolder(),'ASSETS')))
+@@ -921,6 +925,7 @@ var server = app.listen(port, (err) => {
+ 
+ });
+ 
++spxBasePath.attachToServer(server); // spx-gc: remove the prefix before Express and socket.io
+ global.io = require('socket.io')(server);
+ var clients = {}
+ 

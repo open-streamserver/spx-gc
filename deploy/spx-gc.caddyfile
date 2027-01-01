@@ -1,0 +1,18 @@
+# SPX Graphics Controller at https://<server domain>/spx/
+# Import this file in the site block of the server domain.
+# The container needs SPX_BASE_PATH=/spx (see spx-gc.env). The prefix is passed on
+# unchanged: handle, not handle_path.
+#
+# SPX has no login of its own in this setup. Protect the path, e.g. with basic_auth
+# (password hash: caddy hash-password) or the single sign-on of the server.
+
+handle /spx {
+	redir * /spx/ 308
+}
+
+handle /spx/* {
+	#basic_auth {
+	#	regie <password hash>
+	#}
+	reverse_proxy 127.0.0.1:5656
+}

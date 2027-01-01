@@ -1,0 +1,3 @@
+# Created by scripts/fetch-source.sh before every build
+/src/
+/source.env

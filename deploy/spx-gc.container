@@ -1,0 +1,51 @@
+# Podman Quadlet for the SPX Graphics Controller
+# Place it on the server at /etc/containers/systemd/spx-gc.container
+#
+# Persistent data is stored below /srv/spx-gc (adjust if necessary):
+#   /srv/spx-gc/data/        config.json, ASSETS (templates), DATAROOT (projects), LOG
+#                            (must belong to UID 1000, see the administrator page)
+#   /srv/spx-gc/secrets/     automatically created API key (readable only by root)
+#   /srv/spx-gc/spx-gc.env   settings that are not secret
+#
+# Documentation: docs/en/administrator.md, docs/de/administrator.md
+
+[Unit]
+Description=SPX Graphics Controller
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+ContainerName=spx-gc
+# latest = newest SPX-GC version; dev = current development state of SPX-GC
+Image=ghcr.io/open-streamserver/spx-gc:latest
+AutoUpdate=registry
+
+# Published locally only. The reverse proxy handles TLS, the login and access from
+# outside (IPv4+IPv6). Programs on the same server (OBS, Companion) use this address
+# directly, e.g. http://127.0.0.1:5656/renderer
+PublishPort=127.0.0.1:5656:5656
+
+Volume=/srv/spx-gc/data:/data:Z
+EnvironmentFile=/srv/spx-gc/spx-gc.env
+
+# Key for the control API (/api/v1/...). Remove these two lines (and the two in
+# [Service]) to operate the API without a key.
+Secret=spx-gc-apikey,type=mount,target=/run/secrets/spx-apikey
+Environment=SPX_APIKEY_FILE=/run/secrets/spx-apikey
+
+HealthCmd=/usr/local/bin/spx-healthcheck
+HealthInterval=60s
+HealthStartPeriod=30s
+StopTimeout=15
+
+[Service]
+# Creates the API key at the first start (it stays on the storage) and a Podman secret
+# from it. The secret is removed again after the stop.
+ExecStartPre=/bin/sh -c 'install -d -m 0700 /srv/spx-gc/secrets && f=/srv/spx-gc/secrets/apikey; if [ ! -s "$$f" ]; then (umask 077; tr -dc A-Za-z0-9 </dev/urandom | head -c 32 > "$$f"); fi; podman secret rm spx-gc-apikey >/dev/null 2>&1; podman secret create spx-gc-apikey "$$f" >/dev/null'
+ExecStopPost=-/bin/sh -c 'podman secret rm spx-gc-apikey >/dev/null 2>&1; true'
+Restart=always
+RestartSec=10
+TimeoutStartSec=300
+
+[Install]
+WantedBy=multi-user.target default.target

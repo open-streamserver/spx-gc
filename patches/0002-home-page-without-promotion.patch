@@ -1,0 +1,28 @@
+Home page: removes the promotional image welcome-splash-tiers.png with its link
+and the hint "Questions or comments?".
+
+diff --git a/views/view-home.handlebars b/views/view-home.handlebars
+index ffd2351..3a56481 100644
+--- a/views/view-home.handlebars
++++ b/views/view-home.handlebars
+@@ -236,11 +236,7 @@
+                 <BR>
+ 
+                 <!-- server / msgsrvs / notifications -->
+-                <div id="promo" style="opacity: 0;">
+-                  <A id="homepagepromolink" href="https://spxgraphics.com/software" target="_mothership">
+-                    <img id="homepagepromopict" class="auto-resizable-iframe" SRC="/img/welcome-splash-tiers.png" alt="Splash screen promo">
+-                  </A>
+-                </div>
++                <div id="promo" style="opacity: 0;"></div>
+               </td>
+             </tr>
+           </table>
+@@ -255,7 +251,6 @@
+ 
+     {{>footer}}
+ 
+-    <div class="box sb4">Questions or comments?</div>
+   </div><!-- MAINwrapper ended -->
+ 
+ 

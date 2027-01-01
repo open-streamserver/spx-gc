@@ -1,0 +1,14 @@
+#!/bin/sh
+# Healthy if the node process runs and the SPX port is listening. This is checked
+# through /proc/net/tcp instead of a real connection: SPX writes every HTTP request
+# to its access log, a health check every minute would fill it for nothing.
+pgrep -x node >/dev/null || exit 1
+port_hex=$(printf '%04X' "${SPX_PORT:-5656}")
+# /proc/net/tcp6 is missing if IPv6 is disabled in the container
+files=
+for f in /proc/net/tcp /proc/net/tcp6; do
+    [ -r "$f" ] && files="$files $f"
+done
+# column 2 = local address:port (hex), column 4 = state (0A = LISTEN)
+# shellcheck disable=SC2086 # $files is a list of paths without spaces
+awk -v p=":${port_hex}" '$2 ~ p"$" && $4 == "0A" {found=1} END {exit !found}' $files

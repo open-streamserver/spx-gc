@@ -1,0 +1,12 @@
+*
+!LICENSE
+!NOTICE
+!licenses
+!overlay
+!patches
+!rootfs
+!scripts/write-sources.sh
+!source.env
+!src
+src/node_modules
+src/.git
